@@ -1,16 +1,17 @@
 import SpotDetail from '../components/spot/SpotDetail';
 import SpotList from '../components/spot/SpotList';
 import Map from '../components/map/Map';
-import { useRecoilState, useRecoilValue } from 'recoil';
+import { useRecoilCallback, useRecoilState, useRecoilValue } from 'recoil';
 import selectedSpotAtom from '../recoil/selectedSpot';
 import spotMarkersAtom from '../recoil/spotMarkers';
 import userAtom from '../recoil/user';
-import { useRef, useState, useEffect, useMemo } from 'react';
+import { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import { useSpotScrap } from '../hooks/useSpotScrap';
 import { FaRegPenToSquare } from 'react-icons/fa6';
 import SpotUploader from '../components/spot/SpotUploader';
 import { useParams, useLocation } from 'react-router-dom';
 import api from '../utils/axiosInstance';
+import { tokenStorage } from '../utils/tokenStorage';
 import { neumorphStyles } from '../utils/style';
 import { formatSpotData, formatSpotsData } from '../utils/spotUtils';
 import { useIsDesktop } from '../hooks/useMediaQuery';
@@ -28,17 +29,28 @@ export default function SpotPage() {
   const isDesktop = useIsDesktop();
   const [spotMarkers, setSpotMarkers] = useRecoilState(spotMarkersAtom);
   const user = useRecoilValue(userAtom);
+  const userId = user?.userId;
   const [activeCategories, setActiveCategories] = useState([]);
   const [isUploaderOpen, setIsUploaderOpen] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const isAdmin = user?.role === 'admin';
   const abortControllerRef = useRef(null);
   const searchRequestIdRef = useRef(0);
+  const isCurrentSession = useRecoilCallback(
+    ({ snapshot }) =>
+      (userId, hadToken) =>
+        userId === snapshot.getLoadable(userAtom).getValue()?.userId &&
+        hadToken === Boolean(tokenStorage.getToken()),
+    [],
+  );
 
-  const selectSpot = (spot) => {
-    setSelectedSpot(spot);
-    if (spot) mapRef.current?.setCenter(spot.position);
-  };
+  const selectSpot = useCallback(
+    (spot) => {
+      setSelectedSpot(spot);
+      if (spot) mapRef.current?.setCenter(spot.position);
+    },
+    [setSelectedSpot],
+  );
 
   const handleSpotClick = (spot) => {
     mapRef.current?.setCenter(spot.position);
@@ -54,6 +66,7 @@ export default function SpotPage() {
     }
 
     const abortController = new AbortController();
+    const hadToken = Boolean(tokenStorage.getToken());
     abortControllerRef.current = abortController;
 
     searchRequestIdRef.current += 1;
@@ -67,6 +80,7 @@ export default function SpotPage() {
 
       if (
         abortController.signal.aborted ||
+        !isCurrentSession(userId, hadToken) ||
         currentRequestId !== searchRequestIdRef.current
       )
         return;
@@ -76,6 +90,7 @@ export default function SpotPage() {
       selectSpot(formattedSpots[0] || null);
     } catch (error) {
       if (error.name === 'AbortError' || error.code === 'ERR_CANCELED') return;
+      if (!isCurrentSession(userId, hadToken)) return;
       if (currentRequestId !== searchRequestIdRef.current) return;
 
       console.error('Failed to search spots:', error);
@@ -106,9 +121,16 @@ export default function SpotPage() {
       return;
     }
 
+    const controller = new AbortController();
+    const hadToken = Boolean(tokenStorage.getToken());
     const fetchSpotById = async () => {
       try {
-        const response = await api.get(`/spots/${spotId}`);
+        const response = await api.get(`/spots/${spotId}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !isCurrentSession(userId, hadToken)) {
+          return;
+        }
         const formattedSpot = formatSpotData(response.data);
 
         setSpotMarkers((prev) => {
@@ -120,30 +142,48 @@ export default function SpotPage() {
 
         selectSpot(formattedSpot);
       } catch (error) {
+        if (controller.signal.aborted) return;
         console.error('Failed to fetch spot:', error);
       }
     };
 
     fetchSpotById();
-  }, [spotId, spotMarkers]);
+    return () => controller.abort();
+  }, [
+    spotId,
+    spotMarkers,
+    userId,
+    isCurrentSession,
+    selectSpot,
+    setSpotMarkers,
+  ]);
   useEffect(() => {
-    if (!isFromScrap) return;
+    if (!isFromScrap || !userId) return;
 
+    const controller = new AbortController();
+    const hadToken = Boolean(tokenStorage.getToken());
     const fetchScrapedSpots = async () => {
       try {
-        const response = await api.get('/scraps/spots');
+        const response = await api.get('/scraps/spots', {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !isCurrentSession(userId, hadToken)) {
+          return;
+        }
         const formattedSpots = formatSpotsData(response.data).map((spot) => ({
           ...spot,
           isScraped: true,
         }));
         setSpotMarkers(formattedSpots);
       } catch (error) {
+        if (controller.signal.aborted) return;
         console.error('Failed to fetch scraped spots:', error);
       }
     };
 
     fetchScrapedSpots();
-  }, [isFromScrap]);
+    return () => controller.abort();
+  }, [isFromScrap, userId, isCurrentSession, setSpotMarkers]);
 
   const filteredMarkers = useMemo(() => {
     if (!spotMarkers?.length) return [];
@@ -191,6 +231,8 @@ export default function SpotPage() {
                 mapRef={mapRef}
                 markers={spotMarkers}
                 markerType="spot"
+                trackSpotRequests
+                loadGuestSpots={!isFromScrap}
                 filteredMarkers={filteredMarkers}
                 activeCategories={activeCategories}
                 setActiveCategories={setActiveCategories}
