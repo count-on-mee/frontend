@@ -1,9 +1,9 @@
-import { useEffect, useCallback, useState, act } from 'react';
-import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
+import { useEffect, useCallback, useState } from 'react';
+import { useRecoilState, useRecoilValue } from 'recoil';
 import centerAtom from '../../recoil/center';
 import zoomAtom from '../../recoil/zoom';
 import userAtom from '../../recoil/user';
-import { withCenter } from '../../recoil/selectedSpot';
+import authAtom from '../../recoil/auth';
 import MapPanel from './MapPanel';
 import MapMarkerSpot from './MapMarkerSpot';
 import MapMarkerCuration from './MapMarkerCuration';
@@ -21,17 +21,34 @@ export default function Map({
   activeCategories,
   setActiveCategories,
   showAllDays,
+  loadGuestSpots = false,
+  trackSpotRequests = false,
 }) {
   const { naver } = window;
   const [center, setCenter] = useRecoilState(centerAtom);
   const [zoom, setZoom] = useRecoilState(zoomAtom);
-  const setSelectedSpotWithCenter = useSetRecoilState(withCenter);
-  const handleSearch = useSearchSpots();
+  const handleSearch = useSearchSpots(trackSpotRequests);
   const user = useRecoilValue(userAtom);
+  const { accessToken } = useRecoilValue(authAtom);
+  const mapUser = loadGuestSpots ? null : user;
+  const spotAccessToken = loadGuestSpots ? accessToken : null;
+  const [spotMapReady, setSpotMapReady] = useState(false);
+
+  const searchCurrentMap = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const mapCenter = map.getCenter();
+    return handleSearch(
+      { lat: mapCenter.lat(), lng: mapCenter.lng() },
+      map.getZoom(),
+    );
+  }, [handleSearch, mapRef]);
 
   useEffect(() => {
     const mapOptions = {
       center: new window.naver.maps.LatLng(center.lat, center.lng),
+      ...(loadGuestSpots && { zoom }),
       logoControl: false,
       mapDataControl: false,
       zoomControl: false,
@@ -46,10 +63,16 @@ export default function Map({
 
     mapRef.current = new naver.maps.Map('map', mapOptions);
     handleLocateMe();
-    if (mapRef.current && user) {
+    if (loadGuestSpots) {
+      setSpotMapReady(true);
+    } else if (mapUser) {
       handleSearch(center, zoom);
     }
-  }, [user]);
+  }, [mapUser, loadGuestSpots]);
+
+  useEffect(() => {
+    if (loadGuestSpots && spotMapReady) searchCurrentMap();
+  }, [loadGuestSpots, searchCurrentMap, spotMapReady, spotAccessToken]);
 
   const handleZoomIn = useCallback(() => {
     if (mapRef.current) {
@@ -145,12 +168,8 @@ export default function Map({
             onFilter={handleFilter}
             activeCategories={activeCategories}
           />
-          <FilterPanel
-            onFilter={handleFilter}
-            activeCategories={activeCategories}
-          />
           <MapResearch
-            handleSearch={handleSearch}
+            handleSearch={loadGuestSpots ? searchCurrentMap : handleSearch}
             center={center}
             zoom={zoom}
           />
@@ -185,7 +204,6 @@ export default function Map({
     <div className="w-full h-full relative">
       <div id="map" className="absolute inset-0 w-full h-full">
         {mapRef.current && renderMarkerComponent()}
-        {/* <MarkerCluster /> */}
       </div>
     </div>
   );

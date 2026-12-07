@@ -1,8 +1,8 @@
-import { useRecoilValue, useRecoilState, useRecoilCallback } from 'recoil';
-import { useCallback } from 'react';
+import { useRecoilValue, useRecoilCallback } from 'recoil';
 import authAtom from '../recoil/auth';
 import userAtom from '../recoil/user';
 import api from '../utils/axiosInstance';
+import { tokenStorage } from '../utils/tokenStorage';
 import scrapStateAtom from '../recoil/scrapState';
 import { useNavigate } from 'react-router-dom';
 
@@ -13,20 +13,28 @@ export const useSpotScrap = ({
 }) => {
   const token = useRecoilValue(authAtom)?.accessToken;
   const user = useRecoilValue(userAtom);
-  // const [scrapState, setScrapState] = useRecoilState(scrapStateAtom);
   const navigate = useNavigate();
+  const getCurrentUser = useRecoilCallback(
+    ({ snapshot }) =>
+      () =>
+        snapshot.getLoadable(userAtom).getValue(),
+    [],
+  );
 
   const handleSpotScrap = useRecoilCallback(
     ({ snapshot, set }) =>
       async (spotId) => {
+        if (!user) {
+          navigate('/login-notice');
+          return;
+        }
+
         const scrapState = await snapshot.getPromise(scrapStateAtom);
         const currentScrap = scrapState[spotId];
         const isScraped = currentScrap?.isScraped ?? false;
         const scrapCount = currentScrap?.scrapCount ?? 0;
 
-        if (!user) {
-          navigate('/login-notice');
-        }
+        if (getCurrentUser()?.userId !== user.userId) return;
 
         try {
           const method = isScraped ? 'delete' : 'post';
@@ -35,6 +43,13 @@ export const useSpotScrap = ({
             method,
             headers: { Authorization: `Bearer ${token}` },
           });
+
+          if (
+            !tokenStorage.getToken() ||
+            getCurrentUser()?.userId !== user.userId
+          ) {
+            return;
+          }
 
           if (setSpotMarkers) {
             setSpotMarkers((prev) => {
