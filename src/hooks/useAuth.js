@@ -24,6 +24,7 @@ export default function useAuth() {
     } catch (err) {
       console.error('로그아웃 실패:', err.response?.data || err.message);
     } finally {
+      tokenStorage.setToken(null);
       resetUserAtoms();
       localStorage.removeItem('isLoggedIn');
     }
